@@ -1,0 +1,172 @@
+# Builds the Google Play version of Refract (app/ = Capacitor project that packs the website's index.html).
+# Output (Actions run page → Artifacts):
+#   refract-play-bundle : .aab to upload to Google Play (signed with your upload key once the secrets below exist)
+#   refract-test-apk    : .apk you can install directly on an Android phone for testing
+#
+# Signing: add these repository secrets (Settings → Secrets and variables → Actions). The key never goes in the repo.
+#   REFRACT_KEYSTORE_BASE64   the upload keystore (.jks) as base64
+#   REFRACT_KEYSTORE_PASSWORD keystore password
+#   REFRACT_KEY_ALIAS         key alias (e.g. upload)
+#   REFRACT_KEY_PASSWORD      key password
+name: Android (Google Play)
+
+on:
+  workflow_dispatch:
+    inputs:
+      versionName:
+        description: '表示用のバージョン（空なら app/package.json の version）'
+        required: false
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'fonts/**'
+      - 'icons/**'
+      - 'privacy.html'
+      - 'app/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'app/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: app/android/**/*.gradle*
+
+      - name: Android SDK licenses
+        # Gradle downloads any missing SDK platform (e.g. android-37) itself once the licenses are accepted.
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Pack the website into the app
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/prepare-www.mjs
+          npx cap sync android
+
+      - name: Version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.versionName }}
+        run: |
+          name="${INPUT_VERSION:-$(node -p "require('./package.json').version")}"
+          # versionCode must increase with every upload to Google Play; the run number always does.
+          echo "code=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "versionName $name / versionCode $((100 + GITHUB_RUN_NUMBER))"
+
+      - name: Upload key (from secrets)
+        env:
+          KS: ${{ secrets.REFRACT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            printf '%s' "$KS" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "REFRACT_KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+            echo "Signing with the upload key."
+          else
+            echo "::warning::No signing secrets yet: the .aab is unsigned and cannot be uploaded to Google Play. See app/README.md."
+          fi
+
+      - name: Build
+        working-directory: app/android
+        env:
+          REFRACT_KEYSTORE_PASSWORD: ${{ secrets.REFRACT_KEYSTORE_PASSWORD }}
+          REFRACT_KEY_ALIAS: ${{ secrets.REFRACT_KEY_ALIAS }}
+          REFRACT_KEY_PASSWORD: ${{ secrets.REFRACT_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon bundleRelease assembleDebug \
+            -PversionCode=${{ steps.ver.outputs.code }} -PversionName=${{ steps.ver.outputs.name }}
+
+      - name: Check the bundle
+        working-directory: app/android
+        run: |
+          ls -la app/build/outputs/bundle/release app/build/outputs/apk/debug
+          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
+          info=$("$AAPT2" dump badging app/build/outputs/apk/debug/app-debug.apk | grep -E "^(package|sdkVersion|targetSdkVersion|uses-permission|application-label:)" || true)
+          echo "$info"
+          { echo "### Refract ${{ steps.ver.outputs.name }} (versionCode ${{ steps.ver.outputs.code }})"; echo '```'; echo "$info"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$REFRACT_KEYSTORE_PATH" ]; then jarsigner -verify app/build/outputs/bundle/release/app-release.aab | tail -1; fi
+
+      - name: Remove the key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: refract-play-bundle-${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}
+          path: app/android/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: refract-test-apk-${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+  # Launches the test APK on an Android emulator and checks that the drawing screen comes up
+  # (runs for pull requests and manual runs, not for every push to main).
+  smoke-test:
+    needs: build
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: refract-test-apk-*
+          merge-multiple: true
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            adb install -r app-debug.apk
+            adb logcat -c
+            adb shell am start -n io.github.vistlipspyair4649tech.refract/.MainActivity
+            python3 .github/scripts/adb_tap.py --wait 元に戻す && echo "SMOKE OK: the drawing screen is up" || (echo "SMOKE FAILED: app screen not found"; adb logcat -d | grep -iE "Capacitor|chromium|ERR_|Console" | tail -40; exit 1)
+            python3 .github/scripts/adb_tap.py スキップ
+            python3 .github/scripts/adb_tap.py メニュー
+            python3 .github/scripts/adb_tap.py PNGで書き出し
+            sleep 2
+            python3 .github/scripts/adb_tap.py 保存・共有
+            sleep 4
+            adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" | tee focus.txt
+            grep -qiE "chooser|resolver|intentresolver" focus.txt && echo "SMOKE OK: PNG save/share sheet opened" || (echo "SMOKE FAILED: share sheet did not open"; adb logcat -d | grep -iE "Capacitor|Share|Filesystem" | tail -30; exit 1)

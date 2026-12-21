@@ -1,0 +1,18 @@
+{
+  "appId": "io.github.vistlipspyair4649tech.refract",
+  "appName": "Refract",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#1c1c1f",
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "initialViewportFitValueHint": "cover",
+      "style": "DARK"
+    }
+  }
+}
