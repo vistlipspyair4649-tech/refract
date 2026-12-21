@@ -136,6 +136,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@v4
         with:
           pattern: refract-test-apk-*
@@ -161,3 +164,11 @@ jobs:
             adb shell cat /sdcard/ui.xml | grep -o 'content-desc="[^"]*"\|text="[^"]\+"' | sort -u | head -60 | tee ui.txt
             adb logcat -d | grep -iE "Capacitor|chromium|ERR_|Console" | tail -40 || true
             grep -q '元に戻す' ui.txt && echo "SMOKE OK: the drawing screen is up" || (echo "SMOKE FAILED: app screen not found"; exit 1)
+            python3 .github/scripts/adb_tap.py スキップ
+            python3 .github/scripts/adb_tap.py メニュー
+            python3 .github/scripts/adb_tap.py PNGで書き出し
+            sleep 2
+            python3 .github/scripts/adb_tap.py 保存・共有
+            sleep 4
+            adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" | tee focus.txt
+            grep -qiE "chooser|resolver|intentresolver" focus.txt && echo "SMOKE OK: PNG save/share sheet opened" || (echo "SMOKE FAILED: share sheet did not open"; adb logcat -d | grep -iE "Capacitor|Share|Filesystem" | tail -30; exit 1)
