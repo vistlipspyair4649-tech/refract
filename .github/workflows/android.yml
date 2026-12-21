@@ -159,11 +159,7 @@ jobs:
             adb install -r app-debug.apk
             adb logcat -c
             adb shell am start -n io.github.vistlipspyair4649tech.refract/.MainActivity
-            sleep 25
-            adb shell uiautomator dump /sdcard/ui.xml > /dev/null
-            adb shell cat /sdcard/ui.xml | grep -o 'content-desc="[^"]*"\|text="[^"]\+"' | sort -u | head -60 | tee ui.txt
-            adb logcat -d | grep -iE "Capacitor|chromium|ERR_|Console" | tail -40 || true
-            grep -q '元に戻す' ui.txt && echo "SMOKE OK: the drawing screen is up" || (echo "SMOKE FAILED: app screen not found"; exit 1)
+            python3 .github/scripts/adb_tap.py --wait 元に戻す && echo "SMOKE OK: the drawing screen is up" || (echo "SMOKE FAILED: app screen not found"; adb logcat -d | grep -iE "Capacitor|chromium|ERR_|Console" | tail -40; exit 1)
             python3 .github/scripts/adb_tap.py スキップ
             python3 .github/scripts/adb_tap.py メニュー
             python3 .github/scripts/adb_tap.py PNGで書き出し
