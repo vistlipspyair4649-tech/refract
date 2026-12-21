@@ -1,0 +1,126 @@
+# Builds the Google Play version of Refract (app/ = Capacitor project that packs the website's index.html).
+# Output (Actions run page → Artifacts):
+#   refract-play-bundle : .aab to upload to Google Play (signed with your upload key once the secrets below exist)
+#   refract-test-apk    : .apk you can install directly on an Android phone for testing
+#
+# Signing: add these repository secrets (Settings → Secrets and variables → Actions). The key never goes in the repo.
+#   REFRACT_KEYSTORE_BASE64   the upload keystore (.jks) as base64
+#   REFRACT_KEYSTORE_PASSWORD keystore password
+#   REFRACT_KEY_ALIAS         key alias (e.g. upload)
+#   REFRACT_KEY_PASSWORD      key password
+name: Android (Google Play)
+
+on:
+  workflow_dispatch:
+    inputs:
+      versionName:
+        description: '表示用のバージョン（空なら app/package.json の version）'
+        required: false
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'fonts/**'
+      - 'icons/**'
+      - 'privacy.html'
+      - 'app/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'app/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Android SDK platform
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" > /dev/null
+
+      - name: Pack the website into the app
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/prepare-www.mjs
+          npx cap sync android
+
+      - name: Version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.versionName }}
+        run: |
+          name="${INPUT_VERSION:-$(node -p "require('./package.json').version")}"
+          # versionCode must increase with every upload to Google Play; the run number always does.
+          echo "code=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "versionName $name / versionCode $((100 + GITHUB_RUN_NUMBER))"
+
+      - name: Upload key (from secrets)
+        env:
+          KS: ${{ secrets.REFRACT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            printf '%s' "$KS" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "REFRACT_KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+            echo "Signing with the upload key."
+          else
+            echo "::warning::No signing secrets yet: the .aab is unsigned and cannot be uploaded to Google Play. See app/README.md."
+          fi
+
+      - name: Build
+        working-directory: app/android
+        env:
+          REFRACT_KEYSTORE_PASSWORD: ${{ secrets.REFRACT_KEYSTORE_PASSWORD }}
+          REFRACT_KEY_ALIAS: ${{ secrets.REFRACT_KEY_ALIAS }}
+          REFRACT_KEY_PASSWORD: ${{ secrets.REFRACT_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon bundleRelease assembleDebug \
+            -PversionCode=${{ steps.ver.outputs.code }} -PversionName=${{ steps.ver.outputs.name }}
+
+      - name: Check the bundle
+        working-directory: app/android
+        run: |
+          ls -la app/build/outputs/bundle/release app/build/outputs/apk/debug
+          if [ -n "$REFRACT_KEYSTORE_PATH" ]; then jarsigner -verify app/build/outputs/bundle/release/app-release.aab | tail -1; fi
+
+      - name: Remove the key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: refract-play-bundle-${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}
+          path: app/android/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: refract-test-apk-${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
