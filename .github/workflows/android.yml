@@ -127,3 +127,37 @@ jobs:
           name: refract-test-apk-${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}
           path: app/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+
+  # Launches the test APK on an Android emulator and checks that the drawing screen comes up
+  # (runs for pull requests and manual runs, not for every push to main).
+  smoke-test:
+    needs: build
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: refract-test-apk-*
+          merge-multiple: true
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            adb install -r app-debug.apk
+            adb logcat -c
+            adb shell am start -n io.github.vistlipspyair4649tech.refract/.MainActivity
+            sleep 25
+            adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+            adb shell cat /sdcard/ui.xml | grep -o 'content-desc="[^"]*"\|text="[^"]\+"' | sort -u | head -60 | tee ui.txt
+            adb logcat -d | grep -iE "Capacitor|chromium|ERR_|Console" | tail -40 || true
+            grep -q '元に戻す' ui.txt && echo "SMOKE OK: the drawing screen is up" || (echo "SMOKE FAILED: app screen not found"; exit 1)
