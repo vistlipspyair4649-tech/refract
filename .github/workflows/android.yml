@@ -57,6 +57,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
+          cache-dependency-path: app/android/**/*.gradle*
 
       - name: Android SDK licenses
         # Gradle downloads any missing SDK platform (e.g. android-37) itself once the licenses are accepted.
