@@ -106,6 +106,10 @@ jobs:
         working-directory: app/android
         run: |
           ls -la app/build/outputs/bundle/release app/build/outputs/apk/debug
+          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
+          info=$("$AAPT2" dump badging app/build/outputs/apk/debug/app-debug.apk | grep -E "^(package|sdkVersion|targetSdkVersion|uses-permission|application-label:)" || true)
+          echo "$info"
+          { echo "### Refract ${{ steps.ver.outputs.name }} (versionCode ${{ steps.ver.outputs.code }})"; echo '```'; echo "$info"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$REFRACT_KEYSTORE_PATH" ]; then jarsigner -verify app/build/outputs/bundle/release/app-release.aab | tail -1; fi
 
       - name: Remove the key file
